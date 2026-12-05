@@ -2,43 +2,76 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <dlfcn.h>
 
 // Preferences.framework 只存在于设备上，Xcode SDK 里没有，所以不能链接。
-// 这里用 NSClassFromString 拿到 PSListController 并在运行时继承它——这也是
-// 免头文件写 PreferenceBundle 的常见做法。
+// 这里用 NSClassFromString 拿到 PSListController 并在运行时继承它。
+static Class SmartisanDeckListControllerClass(void);
+
+/// 本 bundle。
+///
+/// 动态创建的类没有 dyld 镜像，所以 `[NSBundle bundleForClass:]` 会回落到
+/// 设置 App 自己的 bundle，PSListController 随即找不到我们的 Root.plist，
+/// 面板就渲染成空白。用 dladdr 从本文件所在的可执行路径反推 bundle 目录，
+/// 这是唯一不依赖类与镜像关联的办法。
+static NSBundle *SmartisanDeckPrefsBundle(void) {
+    static NSBundle *bundle;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Dl_info info;
+        if (dladdr((const void *)SmartisanDeckPrefsBundle, &info) && info.dli_fname) {
+            NSString *executable = [NSString stringWithUTF8String:info.dli_fname];
+            bundle = [NSBundle bundleWithPath:[executable stringByDeletingLastPathComponent]];
+        }
+        if (!bundle) {
+            for (NSString *path in @[
+                     @"/var/jb/Library/PreferenceBundles/SmartisanDeckPrefs.bundle",
+                     @"/Library/PreferenceBundles/SmartisanDeckPrefs.bundle"]) {
+                if ((bundle = [NSBundle bundleWithPath:path])) break;
+            }
+        }
+        NSLog(@"[SmartisanDeck] prefs bundle: %@", bundle.bundlePath);
+    });
+    return bundle;
+}
+
+static NSBundle *SmartisanDeckBundleMethod(id self, SEL _cmd) {
+    return SmartisanDeckPrefsBundle();
+}
+
+static void SmartisanDeckSetValue(id self, SEL _cmd, id value, id specifier) {
+    Class base = NSClassFromString(@"PSListController");
+    struct objc_super sup = { self, base };
+    ((void (*)(struct objc_super *, SEL, id, id))objc_msgSendSuper)(&sup, _cmd, value, specifier);
+
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.xhtx.smartisandeck.changed"),
+        NULL, NULL, true);
+}
+
 static Class SmartisanDeckListControllerClass(void) {
     static Class cls;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         Class base = NSClassFromString(@"PSListController");
-        if (!base) return;
-
-        __block void (^setValue)(id, SEL, id, id);
-        setValue = ^(id self_, SEL cmd, id value, id specifier) {
-            // 调用父类实现：这里是基类的 PSListController 方法。
-            struct objc_super sup = { self_, base };
-            ((void (*)(struct objc_super *, SEL, id, id))objc_msgSendSuper)(
-                &sup, cmd, value, specifier);
-
-            // 跨进程通知：SpringBoard 监听并重算布局。
-            CFNotificationCenterPostNotification(
-                CFNotificationCenterGetDarwinNotifyCenter(),
-                CFSTR("com.xhtx.smartisandeck.changed"),
-                NULL, NULL, true);
-        };
-
-        const char *name = "SmartisanDeckPrefsListController";
-        cls = objc_allocateClassPair(base, name, 0);
+        if (!base) {
+            NSLog(@"[SmartisanDeck] PSListController not found");
+            return;
+        }
+        cls = objc_allocateClassPair(base, "SmartisanDeckPrefsListController", 0);
         if (!cls) return;
+
+        class_addMethod(cls, @selector(bundle), (IMP)SmartisanDeckBundleMethod, "@@:");
         class_addMethod(cls, @selector(setPreferenceValue:specifier:),
-                        imp_implementationWithBlock(setValue), "v@:@@");
+                        (IMP)SmartisanDeckSetValue, "v@:@@");
         objc_registerClassPair(cls);
+        NSLog(@"[SmartisanDeck] registered %@", NSStringFromClass(cls));
     });
     return cls;
 }
 
 __attribute__((constructor))
 static void SmartisanDeckPrefsRegister(void) {
-    // 面板加载时把类注册好；Root.plist 的 NSPrincipalClass 指向它。
     SmartisanDeckListControllerClass();
 }
