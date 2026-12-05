@@ -1,0 +1,9 @@
+Package: com.xhtx.smartisandeck
+Name: SmartisanDeck 锤子桌面
+Description: 锤子 OS 风格的 SpringBoard 图标布局
+Maintainer: xhtx
+Author: xhtx
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 15.0)
+Architecture: iphoneos-arm64
+Version: 0.1.0
