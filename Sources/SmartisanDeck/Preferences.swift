@@ -26,15 +26,23 @@ struct SmartisanPreferences {
     )
 
     static func load() -> SmartisanPreferences {
-        guard let defaults = UserDefaults(suiteName: domain) else { return .default }
+        let fallback = SmartisanPreferences.default
+        guard let defaults = UserDefaults(suiteName: domain) else { return fallback }
+        // Spelled out rather than `.default.x`: inside an argument list Swift
+        // cannot infer the implicit member's base type, and the shorthand
+        // fails to compile.
         return SmartisanPreferences(
-            columns: int(defaults, "columns", .default.columns, range: 3...6),
-            rows: int(defaults, "rows", .default.rows, range: 3...8),
-            iconScale: clamp(defaults.object(forKey: "iconScale") as? Double ?? Double(.default.iconScale), 0.6, 1.0),
-            dockEnabled: defaults.object(forKey: "dockEnabled") as? Bool ?? .default.dockEnabled,
-            dockHeight: clamp(defaults.object(forKey: "dockHeight") as? Double ?? Double(.default.dockHeight), 60, 140),
-            iconCornerRadius: clamp(defaults.object(forKey: "iconCornerRadius") as? Double ?? Double(.default.iconCornerRadius), 0, 40)
+            columns: int(defaults, "columns", fallback.columns, range: 3...6),
+            rows: int(defaults, "rows", fallback.rows, range: 3...8),
+            iconScale: clamp(double(defaults, "iconScale", Double(fallback.iconScale)), 0.6, 1.0),
+            dockEnabled: defaults.object(forKey: "dockEnabled") as? Bool ?? fallback.dockEnabled,
+            dockHeight: clamp(double(defaults, "dockHeight", Double(fallback.dockHeight)), 60, 140),
+            iconCornerRadius: clamp(double(defaults, "iconCornerRadius", Double(fallback.iconCornerRadius)), 0, 40)
         )
+    }
+
+    private static func double(_ defaults: UserDefaults, _ key: String, _ fallback: Double) -> Double {
+        defaults.object(forKey: key) as? Double ?? fallback
     }
 
     /// A stored value outside `range` is treated as absent. The alternative is a

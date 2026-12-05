@@ -3,13 +3,17 @@ import ObjectiveC.runtime
 
 /// Hook targets for the home-screen grid.
 ///
-/// Everything here is a *method* hook installed at runtime against the class
-/// SpringBoard actually has, rather than an Orion hook with a static target.
-/// The reason is version drift: `iconColumnsForCurrentOrientation` and friends
-/// exist on iOS 15 through 18 but with changing return types, and a static
-/// hook on the wrong signature traps at load. Resolving the class and the
-/// selector first, then swizzling, means a missing method is a no-op instead
-/// of a crash on a device we cannot test.
+/// These are runtime swizzles rather than static hooks. `SBIconListView` and
+/// `SBDockView` are private SpringBoard classes whose method signatures drift
+/// between iOS releases; a static hook bound to the wrong signature traps at
+/// load time, which on a device we cannot test means a bootloop. Resolving the
+/// class and selector first turns "method not here" into a no-op.
+///
+/// Every block below is typed to the *actual* signature, not to `Any`:
+/// `imp_implementationWithBlock` copies the block's calling convention
+/// verbatim, so a block returning a boxed value for a method declared to
+/// return NSUInteger would hand SpringBoard a pointer where it expects a
+/// count.
 enum IconLayout {
     private static var installed = false
 
@@ -20,75 +24,67 @@ enum IconLayout {
         installed = true
 
         var count = 0
-        count += hookColumns(preferences)
-        count += hookRows(preferences)
+        count += hookColumns(preferences.columns)
+        count += hookRows(preferences.rows)
         count += hookDockHeight(preferences)
         return count
     }
 
     // MARK: - Grid
 
-    /// `SBIconListView` is the page of icons. Its columns/rows are what make
-    /// the home screen a 4x5 grid instead of the stock 4x6.
-    private static func hookColumns(_ preferences: SmartisanPreferences) -> Int {
+    /// `SBIconListView` is one page of icons; its column count decides the
+    /// grid. NSUInteger in and out on every iOS version this targets.
+    private static func hookColumns(_ columns: Int) -> Int {
         swizzle(
             className: "SBIconListView",
-            selector: NSSelectorFromString("iconColumnsForCurrentOrientation")
-        ) { original, self_, _ in
-            // The original returns NSUInteger; read it through the IMP so a
-            // signature change shows up as a wrong number rather than a trap.
-            typealias Original = @convention(c) (AnyObject, Selector) -> UInt
-            let stock = unsafeBitCast(original, to: Original.self)(self_, NSSelectorFromString("iconColumnsForCurrentOrientation"))
-            _ = stock
-            return UInt(preferences.columns)
-        }
+            selector: "iconColumnsForCurrentOrientation",
+            replacement: { _, _ -> UInt in UInt(columns) }
+        )
     }
 
-    private static func hookRows(_ preferences: SmartisanPreferences) -> Int {
+    private static func hookRows(_ rows: Int) -> Int {
         swizzle(
             className: "SBIconListView",
-            selector: NSSelectorFromString("iconRowsForCurrentOrientation")
-        ) { _, _, _ in
-            return UInt(preferences.rows)
-        }
+            selector: "iconRowsForCurrentOrientation",
+            replacement: { _, _ -> UInt in UInt(rows) }
+        )
     }
 
     private static func hookDockHeight(_ preferences: SmartisanPreferences) -> Int {
         guard preferences.dockEnabled else { return 0 }
+        let height = preferences.dockHeight
         return swizzle(
             className: "SBDockView",
-            selector: NSSelectorFromString("dockHeight")
-        ) { _, _, _ in
-            return CGFloat(preferences.dockHeight)
-        }
+            selector: "dockHeight",
+            replacement: { _, _ -> CGFloat in height }
+        )
     }
 
     // MARK: - Swizzling
 
-    /// Replaces a method with `body`, where `body` receives the original IMP.
+    /// Replaces an instance method returning `T`.
     ///
-    /// Returns 0 when the class or method is absent, which is the normal case
-    /// for anything not present on the running iOS version.
+    /// Returns 1 when the hook went in and 0 when the class or method is not
+    /// present on this build.
     @discardableResult
-    private static func swizzle(
+    private static func swizzle<T>(
         className: String,
-        selector: Selector,
-        body: @escaping (IMP, AnyObject, Selector) -> Any
+        selector name: String,
+        replacement: @escaping (AnyObject, Selector) -> T
     ) -> Int {
         guard let cls = NSClassFromString(className),
-              let method = class_getInstanceMethod(cls, selector) else {
+              let method = class_getInstanceMethod(cls, NSSelectorFromString(name)) else {
             return 0
         }
 
-        let original = method_getImplementation(method)
-        let block: @convention(block) (AnyObject) -> Any = { self_ in
-            body(original, self_, selector)
+        typealias Block = @convention(block) (AnyObject) -> T
+        let block: Block = { [selector = NSSelectorFromString(name)] instance in
+            replacement(instance, selector)
         }
 
-        // The block is copied out of the stack by imp_implementationWithBlock,
-        // so its lifetime is not tied to this call.
-        let imp = imp_implementationWithBlock(block)
-        method_setImplementation(method, imp)
+        // imp_implementationWithBlock copies the block to the heap; its
+        // lifetime is not tied to this scope.
+        method_setImplementation(method, imp_implementationWithBlock(block))
         return 1
     }
 }
