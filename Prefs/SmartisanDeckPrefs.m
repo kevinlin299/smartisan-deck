@@ -21,12 +21,15 @@ typedef NS_ENUM(NSInteger, SDSection) {
     SDSectionCount
 };
 
-@interface SmartisanDeckPrefsRootViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+// PreferenceLoader 会 [[NSClassFromString(detail) alloc] init] 后 push，
+// 所以这个类必须就是 detail 名，且必须是 UIViewController 子类——
+// 之前写成 NSObject 包装类，设置 App 拿它当控制器用就崩了。
+@interface SmartisanDeckPrefsListController : UIViewController <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, copy) NSArray<NSArray<NSDictionary *> *> *rows;
 @end
 
-@implementation SmartisanDeckPrefsRootViewController
+@implementation SmartisanDeckPrefsListController
 
 - (instancetype)init {
     if ((self = [super init])) {
@@ -76,7 +79,8 @@ typedef NS_ENUM(NSInteger, SDSection) {
 }
 
 - (void)done {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    // 这个控制器是被设置 App push 进来的，没有 modal，dismiss 无效。
+    [self.navigationController popViewControllerAnimated:YES];
 }
 
 #pragma mark - Table
@@ -165,23 +169,4 @@ typedef NS_ENUM(NSInteger, SDSection) {
     [self writeValue:@(toggle.isOn) forRow:row];
 }
 
-@end
-
-static UIViewController *SmartisanDeckMakeRootViewController(void) {
-    SmartisanDeckPrefsRootViewController *root = [SmartisanDeckPrefsRootViewController new];
-    return [[UINavigationController alloc] initWithRootViewController:root];
-}
-
-// PreferenceLoader 用 isController + detail 指定入口时，会向 bundle 里的主类
-// 发 -rootListController；也有的版本直接按 detail 类名实例化。两种都满足。
-@interface SmartisanDeckPrefsListController : NSObject
-@end
-
-@implementation SmartisanDeckPrefsListController
-- (UIViewController *)rootListController {
-    return SmartisanDeckMakeRootViewController();
-}
-+ (UIViewController *)rootListController {
-    return SmartisanDeckMakeRootViewController();
-}
 @end
