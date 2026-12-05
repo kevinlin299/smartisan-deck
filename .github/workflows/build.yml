@@ -1,0 +1,52 @@
+name: Build SmartisanDeck
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.1.1'
+
+      - name: Setup Theos
+        uses: actions/checkout@v4
+        with:
+          repository: theos/theos
+          path: ${{ github.workspace }}/theos
+          submodules: recursive
+
+      - name: Install tools
+        run: |
+          brew install make dpkg ldid
+          echo "$(brew --prefix make)/libexec/gnubin" >> $GITHUB_PATH
+
+      - name: Build package
+        env:
+          THEOS: ${{ github.workspace }}/theos
+        run: |
+          make package FINALPACKAGE=1 DEBUG=0
+          ls -la packages
+
+      - name: Inspect
+        run: |
+          DEB=$(ls packages/*.deb | head -1)
+          dpkg-deb --info "$DEB"
+          dpkg-deb -c "$DEB"
+          mkdir -p x && dpkg-deb -x "$DEB" x
+          DYLIB=$(find x -name 'SmartisanDeck.dylib' | head -1)
+          echo "dylib: $DYLIB"
+          otool -l "$DYLIB" | grep -A3 LC_BUILD_VERSION
+          ldid -e "$DYLIB" || true
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartisanDeck-deb
+          path: packages/*.deb
+          if-no-files-found: error
