@@ -1,6 +1,8 @@
 import UIKit
 import ObjectiveC.runtime
 
+// SBIconImageInfo 定义在 include/SBIconImageInfo.h，经桥接头引入。
+
 /// 主屏网格的 hook。
 ///
 /// 用 IMP 替换而不是 Orion，因为这里的返回值不是 `id`：
@@ -11,15 +13,6 @@ import ObjectiveC.runtime
 ///
 /// 每个 hook 先检查类和方法的实际存在性：iOS 15 到 18 之间这些私有类
 /// 有过增删，静态绑定到不存在的方法会在加载期直接崩，而这里只是跳过。
-/// SpringBoard's per-icon geometry. The layout is fixed by Apple in this
-/// order on iOS 15 through 18; the corner radius is what gives the square
-/// Smartisan-style icon instead of the stock rounded square.
-struct SBIconImageInfo {
-    var size: CGSize
-    var scale: CGFloat
-    var continuousCornerRadius: CGFloat
-}
-
 enum IconLayout {
     private static var installed = false
     /// Kept so the icon-scale hook can ask for the stock geometry and scale it,
@@ -88,7 +81,7 @@ enum IconLayout {
         let block: Fn = { instance in
             typealias Orig = @convention(c) (AnyObject, Selector) -> SBIconImageInfo
             guard let imp = originalIconImageInfo else {
-                return SBIconImageInfo(size: .zero, scale: 0, continuousCornerRadius: 0)
+                return SBIconImageInfo()
             }
             var info = unsafeBitCast(imp, to: Orig.self)(instance, selector)
             info.size = CGSize(width: info.size.width * scale, height: info.size.height * scale)
