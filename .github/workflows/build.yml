@@ -47,7 +47,9 @@ jobs:
           ldid -e "$DYLIB" || true
           # The install path is the whole point of the scheme change.
           echo "--- payload paths ---"
-          dpkg-deb -c "$DEB" | awk '{print $6}' | grep -v '^$'             | grep -q '^\./var/jb/Library/MobileSubstrate/'             || { echo "::error::payload is not under /var/jb (rootless scheme missing)"; exit 1; }
+          # dpkg-deb -c prints "var/jb/..." here: the ./ prefix it shows on
+          # some versions is not part of the stored path, so match without it.
+          dpkg-deb -c "$DEB" | awk '{print $6}'             | grep -q 'var/jb/Library/MobileSubstrate/'             || { echo "::error::payload is not under /var/jb (rootless scheme missing)"; exit 1; }
 
       - name: Upload
         uses: actions/upload-artifact@v4
