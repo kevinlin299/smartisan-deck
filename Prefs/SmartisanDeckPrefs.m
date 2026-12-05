@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 // Preferences.framework 只存在于设备上，Xcode SDK 里没有，所以不能链接。
 // 这里用 NSClassFromString 拿到 PSListController 并在运行时继承它——这也是
