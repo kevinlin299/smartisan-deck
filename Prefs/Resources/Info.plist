@@ -11,12 +11,16 @@
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.3.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>3</string>
 	<key>CFBundleExecutable</key>
 	<string>SmartisanDeckPrefs</string>
 	<key>NSPrincipalClass</key>
 	<string>SmartisanDeckPrefsListController</string>
+	<key>CFBundleIconFiles</key>
+	<array>
+		<string>icon</string>
+	</array>
 </dict>
 </plist>
