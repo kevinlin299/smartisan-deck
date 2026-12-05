@@ -14,6 +14,10 @@ struct SmartisanPreferences {
 
     static let domain = "com.xhtx.smartisandeck"
 
+    /// Posted by the settings bundle after a change so SpringBoard can read the
+    /// new values without a respring.
+    static let changedNotification = Notification.Name("com.xhtx.smartisandeck.changed")
+
     // The 4x5 grid is the one thing that identifies the look, so it is the
     // default; everything else can be off without the result looking wrong.
     static let `default` = SmartisanPreferences(

@@ -1,5 +1,6 @@
 TARGET := iphone:clang:latest:15.0
 ARCHS = arm64
+INSTALL_TARGET_PROCESSES = SpringBoard
 
 include $(THEOS)/makefiles/common.mk
 
@@ -11,5 +12,5 @@ SmartisanDeck_SWIFTFLAGS = -Osize
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
-after-install::
-	install.exec "killall -9 SpringBoard"
+SUBPROJECTS += Prefs
+include $(THEOS_MAKE_PATH)/aggregate.mk
