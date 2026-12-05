@@ -1,41 +1,40 @@
-import UIKit
-import Darwin
+import Foundation
 
-/// One-shot bootstrap. SpringBoard reloads this dylib on respring, so every
-/// launch is a fresh process and no state has to survive.
-final class SmartisanDeck {
-    static let shared = SmartisanDeck()
+/// 入口。由 Bootstrap.m 里的 __attribute__((constructor)) 调用——Swift 文件
+/// 不支持该属性，所以那一层放在 Objective-C 里。
+@objc(SmartisanBootstrap)
+public final class SmartisanBootstrap: NSObject {
     static let version = "0.1.0"
 
-    private var preferences = SmartisanPreferences.default
+    private static var preferences = SmartisanPreferences.default
+    private static var started = false
 
-    private init() {}
+    static var gridColumns: Int { preferences.columns }
+    static var gridRows: Int { preferences.rows }
+    static var dockHeight: CGFloat { preferences.dockHeight }
 
-    func start() {
+    @objc public static func start() {
+        guard !started else { return }
+        started = true
+
         preferences = SmartisanPreferences.load()
 
+        let hasListClass = NSClassFromString("SBIconListView") != nil
+        let hasDockClass = NSClassFromString("SBDockView") != nil
+
+        NSLog(
+            "[SmartisanDeck] %@ init: grid %ldx%ld, SBIconListView=%@, SBDockView=%@",
+            version,
+            preferences.columns,
+            preferences.rows,
+            hasListClass ? "found" : "MISSING",
+            hasDockClass ? "found" : "MISSING"
+        )
+
         let installed = IconLayout.install(preferences)
-        log("[INIT] grid \(preferences.columns)x\(preferences.rows), installed \(installed) hook(s)")
+        NSLog("[SmartisanDeck] installed %ld hook(s)", installed)
         if installed == 0 {
-            log("[INIT] no hook targets found — is this SpringBoard, and is it iOS 15?")
+            NSLog("[SmartisanDeck] no targets hooked — wrong SpringBoard build?")
         }
     }
-
-    /// Logs to the system log, which is what Console.app and `idevicesyslog`
-    /// read. A settings-driven tweak that silently does nothing is
-    /// indistinguishable from one that failed to load, so this stays on.
-    func log(_ message: String) {
-        NSLog("[SmartisanDeck] %@", message)
-    }
-}
-
-// Constructor. Runs before SpringBoard builds its UI, which is when the layout
-// classes need to already be swizzled.
-private let bootstrap: Void = {
-    SmartisanDeck.shared.start()
-}()
-
-__attribute__((constructor))
-static void smartisanDeckInit(void) {
-    _ = bootstrap
 }

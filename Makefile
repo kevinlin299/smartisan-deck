@@ -5,7 +5,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = SmartisanDeck
 
-SmartisanDeck_FILES = $(shell find Sources/SmartisanDeck -name '*.swift')
+SmartisanDeck_FILES = $(shell find Sources/SmartisanDeck -name '*.swift') $(shell find Sources/SmartisanDeck -name '*.m')
 SmartisanDeck_FRAMEWORKS = UIKit Foundation
 SmartisanDeck_SWIFTFLAGS = -Osize
 
