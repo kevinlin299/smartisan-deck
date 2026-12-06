@@ -24,6 +24,12 @@ int main(void) {
     assert(SDDiagnosticRefresh(defaults) == 0);
     assert(SDDiagnosticHasRows(defaults) == 0);
 
+    // UIKit-only invalidation must not look like a direct icon layout call.
+    const uint32_t deferred = SDPackDiagnosticStatus(3, 4, 80, 40, 7, 7, 3, 1);
+    assert(SDDiagnosticRefresh(deferred) == 3);
+    assert(SDDiagnosticHasRows(deferred) == 1);
+    assert(SDDiagnosticRadius(deferred) == 40);
+
     const uint32_t request = UINT32_MAX;
     const uint64_t reply = SDPackDiagnosticReply(request, payload);
     uint32_t decoded = 0;

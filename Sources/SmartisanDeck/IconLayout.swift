@@ -7,6 +7,10 @@ enum IconLayout {
     private static let lock = NSLock()
     private static var installed: UInt32 = 0
     private static var invoked: UInt32 = 0
+    // Remember the real views queried by SpringBoard, without retaining pages
+    // after they leave the home-screen hierarchy.
+    private static let observedLists = NSHashTable<UIView>.weakObjects()
+    private static let observedDocks = NSHashTable<UIView>.weakObjects()
 
     static func install() -> UInt32 {
         var mask: UInt32 = 0
@@ -30,10 +34,43 @@ enum IconLayout {
         return (installed, invoked)
     }
 
-    private static func recordInvocation(_ flag: UInt32) {
+    private static func recordInvocation(_ flag: UInt32, view: UIView? = nil) {
         lock.lock()
         invoked |= flag
+        if let view {
+            let views = flag == UInt32(SD_HOOK_DOCK) ? observedDocks : observedLists
+            views.add(view)
+        }
         lock.unlock()
+    }
+
+    // Called on the main queue. Never hold the lock while invoking layout:
+    // the layout pass can call back into our row and column hooks.
+    static func requestRefresh() -> UInt32 {
+        lock.lock()
+        let lists = observedLists.allObjects
+        let docks = observedDocks.allObjects
+        lock.unlock()
+
+        guard !lists.isEmpty || !docks.isEmpty else { return 1 }
+        for dock in docks {
+            dock.setNeedsLayout()
+            dock.superview?.setNeedsLayout()
+        }
+
+        let selector = NSSelectorFromString("layoutIconsNow")
+        var invokedLayout = false
+        for list in lists {
+            guard let method = class_getInstanceMethod(type(of: list), selector),
+                  returnType(of: method) == "v" else {
+                list.setNeedsLayout()
+                continue
+            }
+            typealias Layout = @convention(c) (AnyObject, Selector) -> Void
+            unsafeBitCast(method_getImplementation(method), to: Layout.self)(list, selector)
+            invokedLayout = true
+        }
+        return invokedLayout ? 2 : 3
     }
 
     private static func hookUInt(selector name: String, flag: UInt32,
@@ -42,8 +79,8 @@ enum IconLayout {
         let selector = NSSelectorFromString(name)
         guard let method = class_getInstanceMethod(cls, selector),
               let type = returnType(of: method), type == "Q" || type == "q" else { return false }
-        let block: @convention(block) (AnyObject) -> UInt = { _ in
-            recordInvocation(flag)
+        let block: @convention(block) (AnyObject) -> UInt = { instance in
+            recordInvocation(flag, view: instance as? UIView)
             return UInt(value(SmartisanPreferences.load()))
         }
         replace(cls, selector, method: method, block: block)
@@ -54,8 +91,8 @@ enum IconLayout {
         guard let cls: AnyClass = NSClassFromString("SBDockView") else { return false }
         let selector = NSSelectorFromString("dockHeight")
         guard let method = class_getInstanceMethod(cls, selector), returnType(of: method) == "d" else { return false }
-        let block: @convention(block) (AnyObject) -> CGFloat = { _ in
-            recordInvocation(UInt32(SD_HOOK_DOCK))
+        let block: @convention(block) (AnyObject) -> CGFloat = { instance in
+            recordInvocation(UInt32(SD_HOOK_DOCK), view: instance as? UIView)
             let preferences = SmartisanPreferences.load()
             return preferences.dockEnabled ? preferences.dockHeight : 0
         }

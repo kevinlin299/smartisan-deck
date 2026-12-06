@@ -115,8 +115,9 @@ static NSString *SDHookSummary(uint32_t mask) {
         }
 
         NSString *refresh = @"未收到设置变更通知";
-        if (SDDiagnosticRefresh(status) == 1) refresh = @"收到变更，但未找到可用重排方法";
-        if (SDDiagnosticRefresh(status) == 2) refresh = @"已调用重排方法";
+        if (SDDiagnosticRefresh(status) == 1) refresh = @"收到变更，但未捕获桌面视图";
+        if (SDDiagnosticRefresh(status) == 2) refresh = @"已请求图标列表重排";
+        if (SDDiagnosticRefresh(status) == 3) refresh = @"已请求 UIKit 布局刷新";
         NSString *report = [NSString stringWithFormat:
             @"SpringBoard 已应答\n读取：%u 列 × %u 行，图标 %u%%，圆角 %u pt\n读取到行数设置：%@\n钩子已安装：%@\n自加载后被调用：%@\n重排：%@",
             SDDiagnosticColumns(status), SDDiagnosticRows(status), SDDiagnosticScale(status),
@@ -158,6 +159,8 @@ static NSString *SDHookSummary(uint32_t mask) {
 
     id stored = SDReadShared(row[@"k"]);
     UISlider *slider = [UISlider new];
+    // Commit on release; invoking a home-screen relayout at every drag step is expensive.
+    slider.continuous = NO;
     slider.minimumValue = [row[@"min"] floatValue];
     slider.maximumValue = [row[@"max"] floatValue];
     slider.value = stored ? [stored floatValue] : slider.minimumValue;
