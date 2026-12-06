@@ -86,7 +86,9 @@ enum IconLayout {
 
     static func returnType(of method: Method) -> String? {
         // Methods in use here take only self and _cmd.
-        guard method_getNumberOfArguments(method) == 2, let type = method_copyReturnType(method) else { return nil }
+        guard method_getNumberOfArguments(method) == 2 else { return nil }
+        let copiedType: UnsafeMutablePointer<CChar>? = method_copyReturnType(method)
+        guard let type = copiedType else { return nil }
         defer { free(type) }
         return String(cString: type)
     }
