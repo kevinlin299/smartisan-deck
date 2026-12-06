@@ -5,63 +5,63 @@ import ObjectiveC.runtime
 
 /// 主屏网格的 hook。
 ///
-/// 用 IMP 替换而不是 Orion，因为这里的返回值不是 `id`：
-/// `iconColumnsForCurrentOrientation` 返回 NSUInteger，`dockHeight` 返回
-/// CGFloat。`imp_implementationWithBlock` 会原样复制 block 的调用约定，
-/// 而 `@convention(block)` 不支持泛型，所以每种返回类型各写一个具体函数
-/// 比抽象出一个共享的泛型 helper 更安全。
+/// 每个返回值都在调用时现读设置，而不是安装时捕获：设置改完只要让
+/// SpringBoard 重排一次就能生效，不必重新注入。
 ///
-/// 每个 hook 先检查类和方法的实际存在性：iOS 15 到 18 之间这些私有类
-/// 有过增删，静态绑定到不存在的方法会在加载期直接崩，而这里只是跳过。
+/// 用 IMP 替换而不是 Orion，因为这些返回值不是 `id`：
+/// `iconColumnsForCurrentOrientation` 返回 NSUInteger，`dockHeight` 返回
+/// CGFloat，而 `@convention(block)` 不支持泛型，每种返回类型各写一个具体
+/// 函数比抽象一个泛型 helper 更安全。
+///
+/// 每个 hook 先检查类和方法的实际存在性：这些私有类在 iOS 15 到 18 之间
+/// 有过增删，绑定到不存在的方法会在加载期崩，这里只是跳过。
 enum IconLayout {
     private static var installed = false
-    /// Kept so the icon-scale hook can ask for the stock geometry and scale it,
-    /// rather than guessing every screen's icon size.
-    private static var originalIconImageInfo: IMP?
 
-    /// 返回实际装上的 hook 数量，用于日志。
     @discardableResult
-    static func install(_ preferences: SmartisanPreferences) -> Int {
+    static func install() -> Int {
         guard !installed else { return 0 }
         installed = true
 
         var count = 0
-        count += hookColumns(SmartisanBootstrap.gridColumns)
-        count += hookRows(SmartisanBootstrap.gridRows)
-        count += hookDockHeight(dockEnabled: preferences.dockEnabled, height: SmartisanBootstrap.dockHeight)
-        count += hookIconGeometry(
-            scale: SmartisanBootstrap.iconScale,
-            cornerRadius: SmartisanBootstrap.iconCornerRadius
-        )
+        count += hookColumns()
+        count += hookRows()
+        count += hookDockHeight()
+        count += hookIconGeometry()
         return count
     }
 
     // MARK: - 网格
 
-    /// SBIconListView 是一页图标，列数决定网格宽度。
-    private static func hookColumns(_ columns: Int) -> Int {
-        let name = "iconColumnsForCurrentOrientation"
-        guard let method = instanceMethod(className: "SBIconListView", selector: name) else { return 0 }
+    private static func hookColumns() -> Int {
+        hookUInt(className: "SBIconListView", selector: "iconColumnsForCurrentOrientation") {
+            SmartisanPreferences.load().columns
+        }
+    }
+
+    private static func hookRows() -> Int {
+        hookUInt(className: "SBIconListView", selector: "iconRowsForCurrentOrientation") {
+            SmartisanPreferences.load().rows
+        }
+    }
+
+    /// 每次调用都读一次设置。调用频率是布局时而非每帧，读一个 plist 的代价
+    /// 可以接受；换成缓存反而会在设置改动后失效。
+    private static func hookUInt(className: String, selector name: String, value: @escaping () -> Int) -> Int {
+        guard let method = instanceMethod(className: className, selector: name) else { return 0 }
         typealias Fn = @convention(block) (AnyObject) -> UInt
-        let block: Fn = { _ in UInt(columns) }
+        let block: Fn = { _ in UInt(max(0, value())) }
         method_setImplementation(method, imp_implementationWithBlock(block))
         return 1
     }
 
-    private static func hookRows(_ rows: Int) -> Int {
-        let name = "iconRowsForCurrentOrientation"
-        guard let method = instanceMethod(className: "SBIconListView", selector: name) else { return 0 }
-        typealias Fn = @convention(block) (AnyObject) -> UInt
-        let block: Fn = { _ in UInt(rows) }
-        method_setImplementation(method, imp_implementationWithBlock(block))
-        return 1
-    }
-
-    private static func hookDockHeight(dockEnabled: Bool, height: CGFloat) -> Int {
-        guard dockEnabled else { return 0 }
+    private static func hookDockHeight() -> Int {
         guard let method = instanceMethod(className: "SBDockView", selector: "dockHeight") else { return 0 }
         typealias Fn = @convention(block) (AnyObject) -> CGFloat
-        let block: Fn = { _ in height }
+        let block: Fn = { _ in
+            let preferences = SmartisanPreferences.load()
+            return preferences.dockEnabled ? preferences.dockHeight : 0
+        }
         method_setImplementation(method, imp_implementationWithBlock(block))
         return 1
     }
@@ -71,30 +71,35 @@ enum IconLayout {
     /// 取原实现的 `SBIconImageInfo` 再缩放，而不是写死尺寸：不同机型、不同
     /// 图标尺寸类（SF Symbols、小组件）的基准尺寸都不一样，写死会让其中一类
     /// 错位。
-    private static func hookIconGeometry(scale: CGFloat, cornerRadius: CGFloat) -> Int {
-        guard let method = instanceMethod(className: "SBIconListView", selector: "iconImageInfo") else { return 0 }
+    private static func hookIconGeometry() -> Int {
+        guard let cls = NSClassFromString("SBIconListView") else { return 0 }
         let selector = NSSelectorFromString("iconImageInfo")
+        guard let method = class_getInstanceMethod(cls, selector) else { return 0 }
+
+        // 先抓到原实现，再替换。替换之后 class_getMethodImplementation 返回
+        // 的是我们自己，用它当 "原实现" 会递归到栈溢出。
         let original = method_getImplementation(method)
-        originalIconImageInfo = original
 
         typealias Fn = @convention(block) (AnyObject) -> SBIconImageInfo
         let block: Fn = { instance in
             typealias Orig = @convention(c) (AnyObject, Selector) -> SBIconImageInfo
-            guard let imp = originalIconImageInfo else {
-                return SBIconImageInfo()
-            }
-            var info = unsafeBitCast(imp, to: Orig.self)(instance, selector)
-            info.size = CGSize(width: info.size.width * scale, height: info.size.height * scale)
-            info.continuousCornerRadius = cornerRadius
+            let preferences = SmartisanPreferences.load()
+
+            var info = unsafeBitCast(original, to: Orig.self)(instance, selector)
+            info.size = CGSize(
+                width: info.size.width * preferences.iconScale,
+                height: info.size.height * preferences.iconScale
+            )
+            info.continuousCornerRadius = preferences.iconCornerRadius
             return info
         }
-        method_setImplementation(method, imp_implementationWithBlock(block))
+
+        class_replaceMethod(cls, selector, imp_implementationWithBlock(block), "@@:")
         return 1
     }
 
     // MARK: - 查找
 
-    /// 类或方法缺失时返回 nil，调用方据此记 0。
     private static func instanceMethod(className: String, selector name: String) -> Method? {
         guard let cls = NSClassFromString(className) else { return nil }
         return class_getInstanceMethod(cls, NSSelectorFromString(name))

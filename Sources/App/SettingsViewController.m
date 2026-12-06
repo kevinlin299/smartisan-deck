@@ -4,6 +4,25 @@
 static NSString *const kDomain = @"com.xhtx.smartisandeck";
 static NSString *const kChanged = @"com.xhtx.smartisandeck.changed";
 
+// 和 tweak 共用同一个文件。
+//
+// 不能用 NSUserDefaults(suiteName:)：非 App Group 的 suite 会落到「本进程
+// 沙盒」里的 Library/Preferences/<domain>.plist，设置 App 和 SpringBoard
+// 各有各的副本，改了也读不到。这也是之前面板保存成功但主屏没反应的根因。
+static NSString *const kSharedPath = @"/var/mobile/Library/Preferences/com.xhtx.smartisandeck.plist";
+
+static NSMutableDictionary *SDReadShared(void) {
+    return [NSMutableDictionary dictionaryWithContentsOfFile:kSharedPath] ?: [NSMutableDictionary dictionary];
+}
+
+static void SDWriteShared(NSString *key, id value) {
+    NSMutableDictionary *dict = SDReadShared();
+    dict[key] = value;
+    [[NSFileManager defaultManager] createDirectoryAtPath:[kSharedPath stringByDeletingLastPathComponent]
+                              withIntermediateDirectories:YES attributes:nil error:NULL];
+    [dict writeToFile:kSharedPath atomically:YES];
+}
+
 // 独立的设置 App。
 //
 // 之前把界面塞进系统设置的 PreferenceBundle 里，那条路要求实现 PSListController
@@ -50,7 +69,7 @@ static NSString *const kChanged = @"com.xhtx.smartisandeck.changed";
     ];
 }
 
-- (NSUserDefaults *)defaults { return [[NSUserDefaults alloc] initWithSuiteName:kDomain]; }
+- (NSDictionary *)shared { return SDReadShared(); }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -74,7 +93,7 @@ static NSString *const kChanged = @"com.xhtx.smartisandeck.changed";
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.textLabel.text = row[@"t"];
 
-    id stored = [[self defaults] objectForKey:row[@"k"]];
+    id stored = [self shared][row[@"k"]];
     UISlider *slider = [UISlider new];
     slider.minimumValue = [row[@"min"] floatValue];
     slider.maximumValue = [row[@"max"] floatValue];
@@ -90,7 +109,7 @@ static NSString *const kChanged = @"com.xhtx.smartisandeck.changed";
 }
 
 - (UILabel *)valueLabelForRow:(NSDictionary *)row {
-    id stored = [[self defaults] objectForKey:row[@"k"]];
+    id stored = [self shared][row[@"k"]];
     double v = stored ? [stored doubleValue] : [row[@"min"] doubleValue];
     UILabel *l = [UILabel new];
     l.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];
@@ -106,8 +125,7 @@ static NSString *const kChanged = @"com.xhtx.smartisandeck.changed";
     double snapped = round(slider.value / step) * step;
     slider.value = snapped;
 
-    [self.defaults setObject:@(snapped) forKey:row[@"k"]];
-    [self.defaults synchronize];
+    SDWriteShared(row[@"k"], @(snapped));
 
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)kChanged, NULL, NULL, true);

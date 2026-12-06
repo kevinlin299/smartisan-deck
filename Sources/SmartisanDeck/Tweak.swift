@@ -1,76 +1,67 @@
 import Foundation
 import ObjectiveC.runtime
+import UIKit
 
 /// 入口。由 Bootstrap.m 里的 __attribute__((constructor)) 调用——Swift 文件
 /// 不支持该属性，所以那一层放在 Objective-C 里。
 @objc(SmartisanBootstrap)
 public final class SmartisanBootstrap: NSObject {
-    static let version = "0.1.0"
+    static let version = "0.5.0"
 
-    private static var preferences = SmartisanPreferences.default
     private static var started = false
-
-    static var gridColumns: Int { preferences.columns }
-    static var gridRows: Int { preferences.rows }
-    static var dockHeight: CGFloat { preferences.dockHeight }
-    static var iconScale: CGFloat { preferences.iconScale }
-    static var iconCornerRadius: CGFloat { preferences.iconCornerRadius }
-
-    /// 设置面板改完设置会发这个通知。重新读取并让 SpringBoard 重排，
-    /// 不要求用户重新 respring。
-    @objc static func reload() {
-        let previous = preferences
-        preferences = SmartisanPreferences.load()
-        guard preferences.columns != previous.columns
-            || preferences.rows != previous.rows
-            || preferences.dockHeight != previous.dockHeight
-            || preferences.iconScale != previous.iconScale
-            || preferences.iconCornerRadius != previous.iconCornerRadius else { return }
-
-        NSLog("[SmartisanDeck] settings changed, relayout")
-        // 布局参数是每次调用时读的，所以只需要让 SpringBoard 重新走一遍
-        // 布局流程。SBIconController 是主屏的入口对象。
-        // 用 objc_msgSend 而不是 perform：perform 对不是对象返回值的
-        // 选择器会报错，而这里两处返回类型都只能算 "对象或空"。
-        guard let cls: AnyClass = NSClassFromString("SBIconController"),
-              let shared = class_getClassMethod(cls, NSSelectorFromString("sharedInstance"))
-        else { return }
-        typealias SharedFn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
-        guard let controller = unsafeBitCast(method_getImplementation(shared), to: SharedFn.self)(
-            cls, NSSelectorFromString("sharedInstance")
-        )?.takeUnretainedValue() else { return }
-
-        let relayout = NSSelectorFromString("relayout")
-        guard class_getInstanceMethod(type(of: controller), relayout) != nil else { return }
-        typealias VoidFn = @convention(c) (AnyObject, Selector) -> Void
-        unsafeBitCast(
-            method_getImplementation(class_getInstanceMethod(type(of: controller), relayout)!),
-            to: VoidFn.self
-        )(controller, relayout)
-    }
 
     @objc public static func start() {
         guard !started else { return }
         started = true
 
-        preferences = SmartisanPreferences.load()
-
-        let hasListClass = NSClassFromString("SBIconListView") != nil
-        let hasDockClass = NSClassFromString("SBDockView") != nil
+        let preferences = SmartisanPreferences.load()
+        let hasList = NSClassFromString("SBIconListView") != nil
+        let hasDock = NSClassFromString("SBDockView") != nil
 
         NSLog(
-            "[SmartisanDeck] %@ init: grid %ldx%ld, SBIconListView=%@, SBDockView=%@",
+            "[SmartisanDeck] %@ init: grid %ldx%ld scale %.2f radius %.1f, SBIconListView=%@, SBDockView=%@, settings=%@",
             version,
             preferences.columns,
             preferences.rows,
-            hasListClass ? "found" : "MISSING",
-            hasDockClass ? "found" : "MISSING"
+            preferences.iconScale,
+            preferences.iconCornerRadius,
+            hasList ? "found" : "MISSING",
+            hasDock ? "found" : "MISSING",
+            FileManager.default.fileExists(atPath: SmartisanPreferences.sharedPath) ? "found" : "ABSENT"
         )
 
-        let installed = IconLayout.install(preferences)
+        let installed = IconLayout.install()
         NSLog("[SmartisanDeck] installed %ld hook(s)", installed)
         if installed == 0 {
             NSLog("[SmartisanDeck] no targets hooked — wrong SpringBoard build?")
+        }
+    }
+
+    /// 设置 App 改完值会发跨进程通知，这里让 SpringBoard 重排。
+    ///
+    /// hook 每次调用都会重读设置，所以只需要触发一次布局，不需要重装钩子。
+    @objc public static func reload() {
+        let preferences = SmartisanPreferences.load()
+        NSLog("[SmartisanDeck] settings changed: grid %ldx%ld scale %.2f radius %.1f",
+              preferences.columns, preferences.rows,
+              preferences.iconScale, preferences.iconCornerRadius)
+
+        // SBIconController 是主屏的入口对象；-relayout 让所有页面重算。
+        guard let cls: AnyClass = NSClassFromString("SBIconController") else { return }
+        let sharedSelector = NSSelectorFromString("sharedInstance")
+        guard let sharedMethod = class_getClassMethod(cls, sharedSelector) else { return }
+
+        typealias SharedFn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
+        guard let controller = unsafeBitCast(method_getImplementation(sharedMethod), to: SharedFn.self)(
+            cls, sharedSelector
+        )?.takeUnretainedValue() else { return }
+
+        for name in ["relayout", "_relayout"] {
+            let selector = NSSelectorFromString(name)
+            guard let method = class_getInstanceMethod(type(of: controller), selector) else { continue }
+            typealias VoidFn = @convention(c) (AnyObject, Selector) -> Void
+            unsafeBitCast(method_getImplementation(method), to: VoidFn.self)(controller, selector)
+            return
         }
     }
 }

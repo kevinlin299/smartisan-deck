@@ -1,9 +1,14 @@
 import Foundation
 
-/// Layout settings, read from the tweak's own defaults domain.
+/// Layout settings, shared by SpringBoard and the settings app.
 ///
-/// Kept as plain types with no SpringBoard imports so it can be unit-tested on
-/// a host machine and so the layout code never depends on UIKit values.
+/// These are NOT read through `UserDefaults(suiteName:)`. A suite that is not
+/// an app group resolves to `Library/Preferences/<suite>.plist` *inside the
+/// calling process's sandbox*, so SpringBoard and the settings app would each
+/// read and write their own private copy and never see each other's values —
+/// which is exactly what happened: the pane saved, the home screen did not
+/// change. Both sides therefore use the same file under the mobile user's
+/// preferences directory, which both processes can read and write.
 struct SmartisanPreferences {
     var columns: Int
     var rows: Int
@@ -14,12 +19,14 @@ struct SmartisanPreferences {
 
     static let domain = "com.xhtx.smartisandeck"
 
-    /// Posted by the settings bundle after a change so SpringBoard can read the
-    /// new values without a respring.
-    static let changedNotification = Notification.Name("com.xhtx.smartisandeck.changed")
+    /// Shared between processes. RootHide and rootless both keep the mobile
+    /// user's real home at /var/mobile; the jailbreak prefix does not apply to
+    /// user data.
+    static let sharedPath = "/var/mobile/Library/Preferences/\(domain).plist"
 
-    // The 4x5 grid is the one thing that identifies the look, so it is the
-    // default; everything else can be off without the result looking wrong.
+    /// Posted by the settings app after a change so SpringBoard can relayout.
+    static let changedNotification = Notification.Name("\(domain).changed")
+
     static let `default` = SmartisanPreferences(
         columns: 4,
         rows: 5,
@@ -31,35 +38,41 @@ struct SmartisanPreferences {
 
     static func load() -> SmartisanPreferences {
         let fallback = SmartisanPreferences.default
-        guard let defaults = UserDefaults(suiteName: domain) else { return fallback }
-        // Spelled out rather than `.default.x`: inside an argument list Swift
-        // cannot infer the implicit member's base type, and the shorthand
-        // fails to compile.
+        guard let raw = NSDictionary(contentsOfFile: sharedPath) else { return fallback }
+
+        func number(_ key: String) -> Double? {
+            (raw[key] as? NSNumber)?.doubleValue
+        }
+
         return SmartisanPreferences(
-            columns: int(defaults, "columns", fallback.columns, range: 3...6),
-            rows: int(defaults, "rows", fallback.rows, range: 3...8),
-            iconScale: clamp(double(defaults, "iconScale", Double(fallback.iconScale)), 0.6, 1.0),
-            dockEnabled: defaults.object(forKey: "dockEnabled") as? Bool ?? fallback.dockEnabled,
-            dockHeight: clamp(double(defaults, "dockHeight", Double(fallback.dockHeight)), 60, 140),
-            iconCornerRadius: clamp(double(defaults, "iconCornerRadius", Double(fallback.iconCornerRadius)), 0, 40)
+            columns: int(number("columns"), fallback.columns, range: 3...6),
+            rows: int(number("rows"), fallback.rows, range: 3...8),
+            iconScale: clamp(number("iconScale") ?? Double(fallback.iconScale), 0.6, 1.0),
+            dockEnabled: (raw["dockEnabled"] as? NSNumber)?.boolValue ?? fallback.dockEnabled,
+            dockHeight: clamp(number("dockHeight") ?? Double(fallback.dockHeight), 60, 140),
+            iconCornerRadius: clamp(number("iconCornerRadius") ?? Double(fallback.iconCornerRadius), 0, 40)
         )
     }
 
-    private static func double(_ defaults: UserDefaults, _ key: String, _ fallback: Double) -> Double {
-        defaults.object(forKey: key) as? Double ?? fallback
+    /// Writes one value, leaving the rest of the file untouched.
+    static func store(_ key: String, _ value: Any) {
+        let directory = (sharedPath as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+
+        let current = NSMutableDictionary(contentsOfFile: sharedPath) ?? NSMutableDictionary()
+        current[key] = value
+        current.write(toFile: sharedPath, atomically: true)
     }
 
-    /// A stored value outside `range` is treated as absent. The alternative is a
-    /// grid the layout cannot draw, which shows as a blank home screen rather
-    /// than as a bad setting.
+    /// A stored value outside `range` is treated as absent: a 0-column grid
+    /// is a blank home screen, not a setting.
+    private static func int(_ value: Double?, _ fallback: Int, range: ClosedRange<Int>) -> Int {
+        guard let value else { return fallback }
+        let rounded = Int(value.rounded())
+        return range.contains(rounded) ? rounded : fallback
+    }
+
     private static func clamp(_ value: Double, _ lower: Double, _ upper: Double) -> CGFloat {
         CGFloat(min(max(value, lower), upper))
-    }
-
-    private static func int(_ defaults: UserDefaults, _ key: String, _ fallback: Int, range: ClosedRange<Int>) -> Int {
-        guard let stored = defaults.object(forKey: key) as? Int, range.contains(stored) else {
-            return fallback
-        }
-        return stored
     }
 }
