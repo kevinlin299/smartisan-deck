@@ -1,0 +1,4 @@
+#!/bin/sh
+# 新装了 /Applications 下的 app，要让 SpringBoard 刷新图标缓存才会出现。
+/var/jb/usr/bin/uicache -a >/dev/null 2>&1 || uicache -a >/dev/null 2>&1 || true
+exit 0
