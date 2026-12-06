@@ -1,4 +1,5 @@
 #import "SettingsViewController.h"
+#import <objc/runtime.h>
 
 static NSString *const kDomain = @"com.xhtx.smartisandeck";
 static NSString *const kChanged = @"com.xhtx.smartisandeck.changed";
