@@ -19,10 +19,13 @@ struct SmartisanPreferences {
 
     static let domain = "com.xhtx.smartisandeck"
 
-    /// Shared between processes. RootHide and rootless both keep the mobile
-    /// user's real home at /var/mobile; the jailbreak prefix does not apply to
-    /// user data.
-    static let sharedPath = "/var/mobile/Library/Preferences/\(domain).plist"
+    /// 读写都走 CFPreferences，而不是直接读 plist 文件。
+    ///
+    /// SpringBoard 有自己的沙盒，直接 open() /var/mobile/Library/Preferences
+    /// 下的文件会被拒绝——表现就是设置 App 写进去了、tweak 读到的全是默认值。
+    /// CFPreferences 由 cfprefsd 代为读写，不受调用进程沙盒限制，这是跨进程
+    /// 共享设置的正确通道。
+    static let domainKey = domain as CFString
 
     /// Posted by the settings app after a change so SpringBoard can relayout.
     static let changedNotification = Notification.Name("\(domain).changed")
@@ -38,30 +41,27 @@ struct SmartisanPreferences {
 
     static func load() -> SmartisanPreferences {
         let fallback = SmartisanPreferences.default
-        guard let raw = NSDictionary(contentsOfFile: sharedPath) else { return fallback }
 
         func number(_ key: String) -> Double? {
-            (raw[key] as? NSNumber)?.doubleValue
+            let value = CFPreferencesCopyAppValue(key as CFString, domainKey)
+            return (value as? NSNumber)?.doubleValue
         }
 
         return SmartisanPreferences(
             columns: int(number("columns"), fallback.columns, range: 3...6),
             rows: int(number("rows"), fallback.rows, range: 3...8),
             iconScale: clamp(number("iconScale") ?? Double(fallback.iconScale), 0.6, 1.0),
-            dockEnabled: (raw["dockEnabled"] as? NSNumber)?.boolValue ?? fallback.dockEnabled,
+            dockEnabled: (CFPreferencesCopyAppValue("dockEnabled" as CFString, domainKey) as? NSNumber)?.boolValue
+                ?? fallback.dockEnabled,
             dockHeight: clamp(number("dockHeight") ?? Double(fallback.dockHeight), 60, 140),
             iconCornerRadius: clamp(number("iconCornerRadius") ?? Double(fallback.iconCornerRadius), 0, 40)
         )
     }
 
-    /// Writes one value, leaving the rest of the file untouched.
+    /// 设置 App 侧调用；写入后 cfprefsd 会把变更推给所有进程。
     static func store(_ key: String, _ value: Any) {
-        let directory = (sharedPath as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-
-        let current = NSMutableDictionary(contentsOfFile: sharedPath) ?? NSMutableDictionary()
-        current[key] = value
-        current.write(toFile: sharedPath, atomically: true)
+        CFPreferencesSetAppValue(key as CFString, value as CFPropertyList, domainKey)
+        CFPreferencesAppSynchronize(domainKey)
     }
 
     /// A stored value outside `range` is treated as absent: a 0-column grid

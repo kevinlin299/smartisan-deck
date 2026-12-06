@@ -26,8 +26,7 @@ public final class SmartisanBootstrap: NSObject {
             preferences.iconScale,
             preferences.iconCornerRadius,
             hasList ? "found" : "MISSING",
-            hasDock ? "found" : "MISSING",
-            FileManager.default.fileExists(atPath: SmartisanPreferences.sharedPath) ? "found" : "ABSENT"
+            hasDock ? "found" : "MISSING"
         )
 
         let installed = IconLayout.install()

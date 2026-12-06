@@ -4,23 +4,21 @@
 static NSString *const kDomain = @"com.xhtx.smartisandeck";
 static NSString *const kChanged = @"com.xhtx.smartisandeck.changed";
 
-// 和 tweak 共用同一个文件。
+// 走 CFPreferences，让 cfprefsd 代为读写。
 //
-// 不能用 NSUserDefaults(suiteName:)：非 App Group 的 suite 会落到「本进程
-// 沙盒」里的 Library/Preferences/<domain>.plist，设置 App 和 SpringBoard
-// 各有各的副本，改了也读不到。这也是之前面板保存成功但主屏没反应的根因。
-static NSString *const kSharedPath = @"/var/mobile/Library/Preferences/com.xhtx.smartisandeck.plist";
+// 直接读写 /var/mobile/Library/Preferences 下的文件不行：SpringBoard 有自己
+// 的沙盒，读那个目录会被拒绝，tweak 侧永远读到默认值。CFPreferences 是系统
+// 提供的跨进程偏好通道，由守护进程完成文件 I/O，双方都无沙盒障碍。
+static CFStringRef const kDomainKey = CFSTR("com.xhtx.smartisandeck");
 
-static NSMutableDictionary *SDReadShared(void) {
-    return [NSMutableDictionary dictionaryWithContentsOfFile:kSharedPath] ?: [NSMutableDictionary dictionary];
+static id SDReadShared(NSString *key) {
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key, kDomainKey);
+    return value ? (__bridge_transfer id)value : nil;
 }
 
 static void SDWriteShared(NSString *key, id value) {
-    NSMutableDictionary *dict = SDReadShared();
-    dict[key] = value;
-    [[NSFileManager defaultManager] createDirectoryAtPath:[kSharedPath stringByDeletingLastPathComponent]
-                              withIntermediateDirectories:YES attributes:nil error:NULL];
-    [dict writeToFile:kSharedPath atomically:YES];
+    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, kDomainKey);
+    CFPreferencesAppSynchronize(kDomainKey);
 }
 
 // 独立的设置 App。
@@ -69,7 +67,7 @@ static void SDWriteShared(NSString *key, id value) {
     ];
 }
 
-- (NSDictionary *)shared { return SDReadShared(); }
+
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -93,7 +91,7 @@ static void SDWriteShared(NSString *key, id value) {
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.textLabel.text = row[@"t"];
 
-    id stored = [self shared][row[@"k"]];
+    id stored = SDReadShared(row[@"k"]);
     UISlider *slider = [UISlider new];
     slider.minimumValue = [row[@"min"] floatValue];
     slider.maximumValue = [row[@"max"] floatValue];
@@ -109,7 +107,7 @@ static void SDWriteShared(NSString *key, id value) {
 }
 
 - (UILabel *)valueLabelForRow:(NSDictionary *)row {
-    id stored = [self shared][row[@"k"]];
+    id stored = SDReadShared(row[@"k"]);
     double v = stored ? [stored doubleValue] : [row[@"min"] doubleValue];
     UILabel *l = [UILabel new];
     l.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];
@@ -126,6 +124,7 @@ static void SDWriteShared(NSString *key, id value) {
     slider.value = snapped;
 
     SDWriteShared(row[@"k"], @(snapped));
+    NSLog(@"[SmartisanDeckSettings] %@ = %.2f", row[@"k"], snapped);
 
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)kChanged, NULL, NULL, true);
