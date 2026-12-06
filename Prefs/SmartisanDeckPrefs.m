@@ -19,6 +19,7 @@
                                     cell:(NSInteger)cell
                                 editText:(NSString *)editText;
 - (void)setProperty:(id)value forKey:(NSString *)key;
+- (id)propertyForKey:(NSString *)key;
 @end
 
 @interface PSListController : UIViewController {
