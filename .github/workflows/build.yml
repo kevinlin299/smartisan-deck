@@ -26,6 +26,13 @@ jobs:
           brew install make dpkg ldid
           echo "$(brew --prefix make)/libexec/gnubin" >> $GITHUB_PATH
 
+      - name: Test settings and diagnostic payload
+        run: |
+          xcrun swiftc Sources/SmartisanDeck/Preferences.swift Tests/PreferencesTests.swift -o "$RUNNER_TEMP/preferences-tests"
+          "$RUNNER_TEMP/preferences-tests"
+          xcrun clang -std=c11 -Wall -Wextra -Werror Tests/DiagnosticsTests.c -o "$RUNNER_TEMP/diagnostics-tests"
+          "$RUNNER_TEMP/diagnostics-tests"
+
       - name: Build package
         env:
           THEOS: ${{ github.workspace }}/theos

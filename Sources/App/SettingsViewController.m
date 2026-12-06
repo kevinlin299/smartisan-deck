@@ -1,14 +1,10 @@
 #import "SettingsViewController.h"
+#import <notify.h>
 #import <objc/runtime.h>
+#import <stdlib.h>
+#import "../Shared/DeckDiagnostics.h"
 
-static NSString *const kDomain = @"com.xhtx.smartisandeck";
 static NSString *const kChanged = @"com.xhtx.smartisandeck.changed";
-
-// 走 CFPreferences，让 cfprefsd 代为读写。
-//
-// 直接读写 /var/mobile/Library/Preferences 下的文件不行：SpringBoard 有自己
-// 的沙盒，读那个目录会被拒绝，tweak 侧永远读到默认值。CFPreferences 是系统
-// 提供的跨进程偏好通道，由守护进程完成文件 I/O，双方都无沙盒障碍。
 static CFStringRef const kDomainKey = CFSTR("com.xhtx.smartisandeck");
 
 static id SDReadShared(NSString *key) {
@@ -16,9 +12,18 @@ static id SDReadShared(NSString *key) {
     return value ? (__bridge_transfer id)value : nil;
 }
 
-static void SDWriteShared(NSString *key, id value) {
+static BOOL SDWriteShared(NSString *key, id value) {
     CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, kDomainKey);
-    CFPreferencesAppSynchronize(kDomainKey);
+    return CFPreferencesAppSynchronize(kDomainKey);
+}
+
+static NSString *SDHookSummary(uint32_t mask) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    if (mask & SD_HOOK_COLUMNS) [names addObject:@"列数"];
+    if (mask & SD_HOOK_ROWS) [names addObject:@"行数"];
+    if (mask & SD_HOOK_DOCK) [names addObject:@"Dock"];
+    if (mask & SD_HOOK_ICON) [names addObject:@"图标尺寸/圆角"];
+    return names.count ? [names componentsJoinedByString:@"、"] : @"无";
 }
 
 // 独立的设置 App。
@@ -45,6 +50,7 @@ static void SDWriteShared(NSString *key, id value) {
 @interface SDSettingsViewController () <UITableViewDataSource>
 @property (nonatomic, strong) UITableView *table;
 @property (nonatomic, copy) NSArray<NSArray<NSDictionary *> *> *rows;
+@property (nonatomic, copy) NSString *lastSync;
 @end
 
 @implementation SDSettingsViewController
@@ -76,6 +82,65 @@ static void SDWriteShared(NSString *key, id value) {
     self.table.dataSource = self;
     [self.table registerClass:[UITableViewCell class] forCellReuseIdentifier:@"c"];
     [self.view addSubview:self.table];
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"诊断" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(runDiagnostics)];
+}
+
+- (void)runDiagnostics {
+    self.navigationItem.rightBarButtonItem.enabled = NO;
+    const uint32_t request = arc4random_uniform(UINT32_MAX) + 1;
+    int requestToken = -1;
+    int replyToken = -1;
+    if (notify_register_check(SD_DIAGNOSTIC_REQUEST, &requestToken) != NOTIFY_STATUS_OK ||
+        notify_register_check(SD_DIAGNOSTIC_REPLY, &replyToken) != NOTIFY_STATUS_OK ||
+        notify_set_state(requestToken, request) != NOTIFY_STATUS_OK ||
+        notify_post(SD_DIAGNOSTIC_REQUEST) != NOTIFY_STATUS_OK) {
+        if (requestToken != -1) notify_cancel(requestToken);
+        if (replyToken != -1) notify_cancel(replyToken);
+        [self showDiagnosticReport:@"诊断请求未能发送。"];
+        return;
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        uint64_t reply = 0;
+        uint32_t status = 0;
+        BOOL received = notify_get_state(replyToken, &reply) == NOTIFY_STATUS_OK &&
+            SDReadDiagnosticReply(reply, request, &status);
+        notify_cancel(requestToken);
+        notify_cancel(replyToken);
+        if (!received) {
+            [self showDiagnosticReport:@"未收到 SpringBoard 应答。可能是插件未加载，或诊断通知没有送达。"];
+            return;
+        }
+
+        NSString *refresh = @"未收到设置变更通知";
+        if (SDDiagnosticRefresh(status) == 1) refresh = @"收到变更，但未找到可用重排方法";
+        if (SDDiagnosticRefresh(status) == 2) refresh = @"已调用重排方法";
+        NSString *report = [NSString stringWithFormat:
+            @"SpringBoard 已应答\n读取：%u 列 × %u 行，图标 %u%%，圆角 %u pt\n读取到行数设置：%@\n钩子已安装：%@\n自加载后被调用：%@\n重排：%@",
+            SDDiagnosticColumns(status), SDDiagnosticRows(status), SDDiagnosticScale(status),
+            SDDiagnosticRadius(status), SDDiagnosticHasRows(status) ? @"是" : @"否",
+            SDHookSummary(SDDiagnosticInstalled(status)), SDHookSummary(SDDiagnosticInvoked(status)), refresh];
+        [self showDiagnosticReport:report];
+    });
+}
+
+- (void)showDiagnosticReport:(NSString *)status {
+    self.navigationItem.rightBarButtonItem.enabled = YES;
+    NSString *report = [NSString stringWithFormat:
+        @"SmartisanDeck %@\n设置 App：列 %@，行 %@，缩放 %@\n上次写入同步：%@\n\n%@",
+        [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
+        SDReadShared(@"columns") ?: @"未保存", SDReadShared(@"rows") ?: @"未保存",
+        SDReadShared(@"iconScale") ?: @"未保存", self.lastSync ?: @"本次未修改", status];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"布局诊断" message:report
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"复制" style:UIAlertActionStyleDefault
+                                           handler:^(__unused UIAlertAction *action) {
+        UIPasteboard.generalPasteboard.string = report;
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return self.rows.count; }
@@ -123,8 +188,7 @@ static void SDWriteShared(NSString *key, id value) {
     double snapped = round(slider.value / step) * step;
     slider.value = snapped;
 
-    SDWriteShared(row[@"k"], @(snapped));
-    NSLog(@"[SmartisanDeckSettings] %@ = %.2f", row[@"k"], snapped);
+    self.lastSync = SDWriteShared(row[@"k"], @(snapped)) ? @"成功" : @"失败";
 
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)kChanged, NULL, NULL, true);

@@ -1,66 +1,58 @@
 import Foundation
 import ObjectiveC.runtime
-import UIKit
 
-/// 入口。由 Bootstrap.m 里的 __attribute__((constructor)) 调用——Swift 文件
-/// 不支持该属性，所以那一层放在 Objective-C 里。
 @objc(SmartisanBootstrap)
 public final class SmartisanBootstrap: NSObject {
-    static let version = "0.5.0"
-
+    private static let version = "0.5.2"
     private static var started = false
+    // Updated and reported on the main queue by Bootstrap.m.
+    private static var refreshStatus: UInt32 = 0
 
     @objc public static func start() {
         guard !started else { return }
         started = true
 
         let preferences = SmartisanPreferences.load()
-        let hasList = NSClassFromString("SBIconListView") != nil
-        let hasDock = NSClassFromString("SBDockView") != nil
-
-        NSLog(
-            "[SmartisanDeck] %@ init: grid %ldx%ld scale %.2f radius %.1f, SBIconListView=%@, SBDockView=%@, settings=%@",
-            version,
-            preferences.columns,
-            preferences.rows,
-            preferences.iconScale,
-            preferences.iconCornerRadius,
-            hasList ? "found" : "MISSING",
-            hasDock ? "found" : "MISSING"
-        )
-
         let installed = IconLayout.install()
-        NSLog("[SmartisanDeck] installed %ld hook(s)", installed)
-        if installed == 0 {
-            NSLog("[SmartisanDeck] no targets hooked — wrong SpringBoard build?")
-        }
+        NSLog("%@", "[SmartisanDeck] \(version) init: grid \(preferences.columns)x\(preferences.rows), hook mask \(installed)")
     }
 
-    /// 设置 App 改完值会发跨进程通知，这里让 SpringBoard 重排。
-    ///
-    /// hook 每次调用都会重读设置，所以只需要触发一次布局，不需要重装钩子。
     @objc public static func reload() {
-        let preferences = SmartisanPreferences.load()
-        NSLog("[SmartisanDeck] settings changed: grid %ldx%ld scale %.2f radius %.1f",
-              preferences.columns, preferences.rows,
-              preferences.iconScale, preferences.iconCornerRadius)
+        SmartisanPreferences.synchronize()
+        refreshStatus = refreshLayout() ? 2 : 1
+    }
 
-        // SBIconController 是主屏的入口对象；-relayout 让所有页面重算。
-        guard let cls: AnyClass = NSClassFromString("SBIconController") else { return }
+    @objc public static func diagnosticStatus() -> UInt32 {
+        // Observe only; a diagnostic request does not refresh the layout or write settings.
+        let current = SmartisanPreferences.read()
+        let preferences = current.preferences
+        let masks = IconLayout.diagnosticMasks()
+        return SDPackDiagnosticStatus(
+            UInt32(preferences.columns), UInt32(preferences.rows),
+            UInt32((preferences.iconScale * 100).rounded()), UInt32(preferences.iconCornerRadius.rounded()),
+            masks.installed, masks.invoked, refreshStatus, current.hasRows ? 1 : 0
+        )
+    }
+
+    private static func refreshLayout() -> Bool {
+        guard let cls: AnyClass = NSClassFromString("SBIconController") else { return false }
         let sharedSelector = NSSelectorFromString("sharedInstance")
-        guard let sharedMethod = class_getClassMethod(cls, sharedSelector) else { return }
+        guard let sharedMethod = class_getClassMethod(cls, sharedSelector),
+              IconLayout.returnType(of: sharedMethod) == "@" else { return false }
 
         typealias SharedFn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
         guard let controller = unsafeBitCast(method_getImplementation(sharedMethod), to: SharedFn.self)(
             cls, sharedSelector
-        )?.takeUnretainedValue() else { return }
+        )?.takeUnretainedValue() else { return false }
 
         for name in ["relayout", "_relayout"] {
             let selector = NSSelectorFromString(name)
-            guard let method = class_getInstanceMethod(type(of: controller), selector) else { continue }
+            guard let method = class_getInstanceMethod(type(of: controller), selector),
+                  IconLayout.returnType(of: method) == "v" else { continue }
             typealias VoidFn = @convention(c) (AnyObject, Selector) -> Void
             unsafeBitCast(method_getImplementation(method), to: VoidFn.self)(controller, selector)
-            return
+            return true
         }
+        return false
     }
 }
