@@ -1,172 +1,134 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <objc/runtime.h>
 
-// 自绘的设置界面。
+// Preferemces.framework 只存在于设备上，Xcode SDK 里没有，所以不能链接。
+// 用 -undefined,dynamic_lookup（见 Prefs/Makefile）把符号留到运行时解析，
+// 同时在这里声明需要用到的最小接口。
 //
-// 之前用 PSListController + Root.plist，但那条路要有 Preferences.framework
-// 的头文件、要靠 bundleForClass 找到 Root.plist，而动态创建的类两者都拿不到，
-// 结果是能进页面但一片空白。这里改成普通的 UIViewController + UITableView，
-// 只依赖 UIKit 和 NSUserDefaults，没有任何私有组件。
-//
-// 代价是外观不跟随系统设置 App 的样式，但换来的是每一环都可控。
+// 为什么必须真的继承 PSListController：设置 App 的 PSUIPrefsListController
+// 在 push 详情页前会调用 -[PSListController controllerForSpecifier:]，
+// 那个方法会向目标对象发送 PS 专有方法。一个普通 UIViewController 响应不了，
+// 崩溃日志里就是 -[UIResponder doesNotRecognizeSelector:]。
+
+@interface PSSpecifier : NSObject
++ (instancetype)preferenceSpecifierNamed:(NSString *)name
+                                  target:(id)target
+                                     set:(SEL)set
+                                     get:(SEL)get
+                                  detail:(Class)detail
+                                    cell:(NSInteger)cell
+                                editText:(NSString *)editText;
+- (void)setProperty:(id)value forKey:(NSString *)key;
+@end
+
+@interface PSListController : UIViewController {
+    // 真 ivar，声明在这里是为了能直接赋值；名字和类型与 Preferences 里一致。
+    NSArray *_specifiers;
+}
+- (NSArray *)specifiers;
+- (id)readPreferenceValue:(PSSpecifier *)specifier;
+- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier;
+@end
 
 static NSString *const kDomain = @"com.xhtx.smartisandeck";
 static NSString *const kChangedNotification = @"com.xhtx.smartisandeck.changed";
 
-typedef NS_ENUM(NSInteger, SDSection) {
-    SDSectionGrid = 0,
-    SDSectionIcon,
-    SDSectionDock,
-    SDSectionCount
-};
+// PSCellType 的取值，见 Preferences 的头文件；写成常量以免引入它。
+static const NSInteger kCellSlider = 5;
+static const NSInteger kCellSwitch = 6;
 
-// PreferenceLoader 会 [[NSClassFromString(detail) alloc] init] 后 push，
-// 所以这个类必须就是 detail 名，且必须是 UIViewController 子类——
-// 之前写成 NSObject 包装类，设置 App 拿它当控制器用就崩了。
-@interface SmartisanDeckPrefsListController : UIViewController <UITableViewDataSource, UITableViewDelegate>
-@property (nonatomic, strong) UITableView *tableView;
-@property (nonatomic, copy) NSArray<NSArray<NSDictionary *> *> *rows;
+@interface SmartisanDeckPrefsListController : PSListController
 @end
 
 @implementation SmartisanDeckPrefsListController
 
-- (instancetype)init {
-    if ((self = [super init])) {
-        self.title = @"锤子桌面";
-        [self buildRows];
+- (NSArray *)specifiers {
+    if (!_specifiers) {
+        NSMutableArray *specs = [NSMutableArray array];
+
+        [specs addObject:[self groupNamed:@"主屏网格"]];
+        [specs addObject:[self sliderNamed:@"列数" key:@"columns" min:3 max:6 step:1]];
+        [specs addObject:[self sliderNamed:@"行数" key:@"rows" min:3 max:8 step:1]];
+
+        [specs addObject:[self groupNamed:@"图标"]];
+        [specs addObject:[self sliderNamed:@"图标缩放" key:@"iconScale" min:0.6 max:1.0 step:0.02]];
+        [specs addObject:[self sliderNamed:@"图标圆角" key:@"iconCornerRadius" min:0 max:40 step:1]];
+
+        [specs addObject:[self groupNamed:@"Dock"]];
+        [specs addObject:[self switchNamed:@"启用 Dock" key:@"dockEnabled"]];
+        [specs addObject:[self sliderNamed:@"Dock 高度" key:@"dockHeight" min:60 max:140 step:2]];
+
+        _specifiers = specs;
     }
-    return self;
+    return _specifiers;
 }
 
-- (void)buildRows {
-    // 每一行：标题、defaults key、类型、范围。
-    self.rows = @[
-        @[
-            @{ @"title": @"列数", @"key": @"columns", @"min": @3, @"max": @6, @"step": @1 },
-            @{ @"title": @"行数", @"key": @"rows", @"min": @3, @"max": @8, @"step": @1 },
-        ],
-        @[
-            @{ @"title": @"图标缩放", @"key": @"iconScale", @"min": @0.6, @"max": @1.0, @"step": @0.02 },
-            @{ @"title": @"图标圆角", @"key": @"iconCornerRadius", @"min": @0, @"max": @40, @"step": @1 },
-        ],
-        @[
-            @{ @"title": @"启用 Dock", @"key": @"dockEnabled", @"switch": @YES },
-            @{ @"title": @"Dock 高度", @"key": @"dockHeight", @"min": @60, @"max": @140, @"step": @2 },
-        ],
-    ];
+- (PSSpecifier *)groupNamed:(NSString *)name {
+    PSSpecifier *spec = [PSSpecifier preferenceSpecifierNamed:name
+                                                       target:self
+                                                          set:NULL
+                                                          get:NULL
+                                                       detail:Nil
+                                                         cell:-1
+                                                     editText:nil];
+    [spec setProperty:@"PSGroupCell" forKey:@"cell"];
+    return spec;
 }
 
-- (NSUserDefaults *)defaults {
-    return [[NSUserDefaults alloc] initWithSuiteName:kDomain];
+- (PSSpecifier *)sliderNamed:(NSString *)name
+                         key:(NSString *)key
+                         min:(double)min
+                         max:(double)max
+                        step:(double)step {
+    // get:/set: 由 PSListController 转发到 self 上的同名方法；这里是动态
+    // 添加的，见下方 +load 里的注入。
+    PSSpecifier *spec = [PSSpecifier preferenceSpecifierNamed:name
+                                                       target:self
+                                                          set:@selector(sd_setValue:specifier:)
+                                                          get:@selector(sd_readValue:)
+                                                       detail:Nil
+                                                         cell:kCellSlider
+                                                     editText:nil];
+    [spec setProperty:key forKey:@"key"];
+    [spec setProperty:kDomain forKey:@"defaults"];
+    [spec setProperty:@(min) forKey:@"min"];
+    [spec setProperty:@(max) forKey:@"max"];
+    [spec setProperty:@(step) forKey:@"step"];
+    [spec setProperty:@YES forKey:@"showValue"];
+    return spec;
 }
 
-- (void)viewDidLoad {
-    [super viewDidLoad];
-
-    self.view.backgroundColor = [UIColor systemBackgroundColor];
-    self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
-    self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.tableView.dataSource = self;
-    self.tableView.delegate = self;
-    [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"cell"];
-    [self.view addSubview:self.tableView];
-
-    self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-                                                      target:self
-                                                      action:@selector(done)];
+- (PSSpecifier *)switchNamed:(NSString *)name key:(NSString *)key {
+    PSSpecifier *spec = [PSSpecifier preferenceSpecifierNamed:name
+                                                       target:self
+                                                          set:@selector(sd_setValue:specifier:)
+                                                          get:@selector(sd_readValue:)
+                                                       detail:Nil
+                                                         cell:kCellSwitch
+                                                     editText:nil];
+    [spec setProperty:key forKey:@"key"];
+    [spec setProperty:kDomain forKey:@"defaults"];
+    return spec;
 }
 
-- (void)done {
-    // 这个控制器是被设置 App push 进来的，没有 modal，dismiss 无效。
-    [self.navigationController popViewControllerAnimated:YES];
+// PSListController 会调用 specifier 里 get:/set: 指定的两个选择器。
+- (id)sd_readValue:(PSSpecifier *)specifier {
+    NSString *key = [specifier propertyForKey:@"key"];
+    return [[[NSUserDefaults alloc] initWithSuiteName:kDomain] objectForKey:key];
 }
 
-#pragma mark - Table
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return self.rows.count;
-}
-
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return self.rows[section].count;
-}
-
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    switch (section) {
-        case SDSectionGrid: return @"主屏网格";
-        case SDSectionIcon: return @"图标";
-        case SDSectionDock: return @"Dock";
-        default: return nil;
-    }
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"cell" forIndexPath:indexPath];
-    NSDictionary *row = self.rows[indexPath.section][indexPath.row];
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    cell.textLabel.text = row[@"title"];
-    cell.accessoryView = [self controlForRow:row];
-    return cell;
-}
-
-- (UIControl *)controlForRow:(NSDictionary *)row {
-    id value = [[self defaults] objectForKey:row[@"key"]];
-
-    if ([row[@"switch"] boolValue]) {
-        UISwitch *toggle = [UISwitch new];
-        toggle.on = value ? [value boolValue] : YES;
-        objc_setAssociatedObject(toggle, @selector(controlForRow:), row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
-        return toggle;
-    }
-
-    UISlider *slider = [UISlider new];
-    slider.minimumValue = [row[@"min"] floatValue];
-    slider.maximumValue = [row[@"max"] floatValue];
-    float stored = value ? [value floatValue] : [row[@"min"] floatValue];
-    slider.value = stored;
-    slider.frame = CGRectMake(0, 0, 150, 30);
-    // 存的是行描述，不是 key——用户调滑杆时要同时知道精度和 key。
-    objc_setAssociatedObject(slider, @selector(controlForRow:), row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [slider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
-    return slider;
-}
-
-- (void)writeValue:(id)value forRow:(NSDictionary *)row {
-    NSUserDefaults *defaults = [self defaults];
-    [defaults setObject:value forKey:row[@"key"]];
+- (void)sd_setValue:(id)value specifier:(PSSpecifier *)specifier {
+    NSString *key = [specifier propertyForKey:@"key"];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:kDomain];
+    [defaults setObject:value forKey:key];
     [defaults synchronize];
 
-    // SpringBoard 那边监听这个跨进程通知。
+    // SpringBoard 监听这个跨进程通知，重算布局。
     CFNotificationCenterPostNotification(
         CFNotificationCenterGetDarwinNotifyCenter(),
         (__bridge CFStringRef)kChangedNotification, NULL, NULL, true);
-}
 
-- (void)sliderChanged:(UISlider *)slider {
-    NSDictionary *row = objc_getAssociatedObject(slider, @selector(controlForRow:));
-    if (!row) return;
-
-    // 按步长取整，避免存进 0.88000001 这种值。
-    float step = [row[@"step"] floatValue];
-    float snapped = roundf(slider.value / step) * step;
-    slider.value = snapped;
-
-    // 整数项（列、行、圆角、高度）存整数，小数项存浮点。
-    if (step >= 1.0f) {
-        [self writeValue:@((NSInteger)llroundf(snapped)) forRow:row];
-    } else {
-        [self writeValue:@(snapped) forRow:row];
-    }
-    NSLog(@"[SmartisanDeck] %@ = %@", row[@"key"], [self defaults].dictionaryRepresentation[row[@"key"]]);
-}
-
-- (void)toggleChanged:(UISwitch *)toggle {
-    NSDictionary *row = objc_getAssociatedObject(toggle, @selector(controlForRow:));
-    if (!row) return;
-    [self writeValue:@(toggle.isOn) forRow:row];
+    NSLog(@"[SmartisanDeck] %@ = %@", key, value);
 }
 
 @end
