@@ -50,6 +50,8 @@ jobs:
           mkdir -p x && dpkg-deb -x "$DEB" x
           DYLIB=$(find x -name 'SmartisanDeck.dylib' | head -1)
           echo "dylib: $DYLIB"
+          xcrun lipo -archs "$DYLIB"
+          xcrun lipo "$DYLIB" -verify_arch arm64 arm64e
           otool -l "$DYLIB" | grep -A3 LC_BUILD_VERSION
           ldid -e "$DYLIB" || true
           # The install path is the whole point of the scheme change.

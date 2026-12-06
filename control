@@ -6,4 +6,4 @@ Author: xhtx
 Section: Tweaks
 Depends: mobilesubstrate, firmware (>= 15.0)
 Architecture: iphoneos-arm64
-Version: 0.5.2
+Version: 0.5.3

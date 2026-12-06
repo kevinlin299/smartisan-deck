@@ -3,7 +3,7 @@ import ObjectiveC.runtime
 
 @objc(SmartisanBootstrap)
 public final class SmartisanBootstrap: NSObject {
-    private static let version = "0.5.2"
+    private static let version = "0.5.3"
     private static var started = false
     // Updated and reported on the main queue by Bootstrap.m.
     private static var refreshStatus: UInt32 = 0

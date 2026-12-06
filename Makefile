@@ -5,6 +5,9 @@ include $(THEOS)/makefiles/common.mk
 
 # 主 tweak：只改 SpringBoard 布局
 TWEAK_NAME = SmartisanDeck
+# System processes such as SpringBoard can be arm64e on A12+ devices.
+# Keep the standalone settings app on the global arm64 default.
+SmartisanDeck_ARCHS = arm64 arm64e
 SmartisanDeck_FILES = $(shell find Sources/SmartisanDeck -name '*.swift') $(shell find Sources/SmartisanDeck -name '*.m')
 SmartisanDeck_FRAMEWORKS = UIKit Foundation
 SmartisanDeck_SWIFTFLAGS = -Osize -ISources/SmartisanDeck/include
